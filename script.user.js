@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SERVPRO Office Auto-Fill
 // @namespace    http://tampermonkey.net/
-// @version      10.27
+// @version      10.28
 // @description  Auto-fill participant dropdowns based on selected SERVPRO office and estimator
 // @author       Samuel Browning (with fixes)
 // @match        https://servpro.ngsapps.net/*
@@ -179,13 +179,13 @@
         '101500': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '143694', text: 'Mason, Monica' }, office: 'SERVPRO of Chesapeake' },    // Williams, Dequan
         '211271': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },     // Meehan, Charles
         '214356': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Lopez, Christopher
-        '173740': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Davis, Sean  // Team TBD per list
 
         // Team Two (Kevin Bernard)
         '2061':   { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173722', text: 'Jackson, Courtney' }, office: 'SERVPRO of Chesapeake' }, // Bernard, Kevin
         '3762':   { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '192734', text: 'Carden, Valerie' }, office: 'SERVPRO of Chesapeake' },   // Proffitt, Matthew
         '173718': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },      // Luther, Susanne
         '211361': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '143694', text: 'Mason, Monica' }, office: 'SERVPRO of Chesapeake' },     // Price, Brittany
+                '173740': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Davis, Sean  // Team TBD per list
 
         // Contents
         '161878': { supervisor: { value: '86750', text: 'Team, Chesapeake - Contents' }, jfc: { value: '191444', text: 'Echeverria, Cristal' }, office: 'SERVPRO of Chesapeake' }, // Kimbrough, Brandi
