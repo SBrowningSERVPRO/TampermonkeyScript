@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         SERVPRO Office Auto-Fill
 // @namespace    http://tampermonkey.net/
-// @version      10.28
-// @description  Auto-fill participant dropdowns based on selected SERVPRO office and estimator
+// @version      11.0
+// @description  Auto-fill internal participant dropdowns (Dash Create Claim page + Job edit modal) based on Office, Estimator, Coordinator and Supervisor
 // @author       Samuel Browning (with fixes)
 // @match        https://servpro.ngsapps.net/*
 // @updateURL    https://github.com/SBrowningSERVPRO/TampermonkeyScript/raw/main/script.user.js
@@ -11,22 +11,63 @@
 // @grant        none
 // ==/UserScript==
 
-(function() {
+(function () {
     'use strict';
 
-    // Track which fields have been manually changed by the user
-    const userModifiedFields = new Set();
+    const VERSION = '11.0';
 
-    // Track if we're in edit mode
-    let isEditMode = false;
+    /* =====================================================================
+     * SECTION 1 — SETTINGS  (page detection, office field, toggles)
+     * ===================================================================== */
 
-    // Track the edit mode mutation observer so it can be disconnected
-    let editModeObserver = null;
+    const SETTINGS = {
+        // Office defaults applied on page load when the Office dropdown is still blank.
+        // Must be a key of officeConfigs below. Set to null to do nothing until an office is picked.
+        defaultOffice: 'SERVPRO of Chesterfield',
 
-    // Track already-processed iframes to avoid duplicate setup
-    const processedIframes = new WeakSet();
+        // Fill the external-participant "Not Applicable" defaults (see defaultExternalParticipants).
+        // Only fills boxes that are still empty, so anything already chosen is never overwritten.
+        applyExternalDefaults: true,
 
-    // ==================== JFC → MIT JFC TL MAPPING ====================
+        // Console logging ([Autofill] ...). Turn off once everything is stable.
+        debug: true,
+    };
+
+    // Pages where the Office/Estimator/Coordinator/Supervisor watcher runs on the main document.
+    const CREATE_PAGE_PATTERNS = [
+        /\/Job\/ProviderCreateClaim\.aspx/i,   // current Create Claim page
+        /CreateJob\.aspx/i,                    // legacy Create Job page
+    ];
+
+    // The Office dropdown on the create page (first match wins). Matches by id suffix so the
+    // long ctl00_ContentPlaceHolder1_... prefix can change without breaking anything.
+    const OFFICE_FIELD_SELECTOR =
+        '[id$="DropDown_ProviderOffice"].RadComboBox, [id$="comboBoxOffice"].RadComboBox';
+
+    // How the text shown in the Office dropdown maps to a key in officeConfigs.
+    // Matching is case-insensitive "contains", so "SERVPRO of Chesterfield" or just "Chesterfield" both work.
+    // Add an alias here if the new system names an office differently.
+    const OFFICE_ALIASES = {
+        'SERVPRO of Chesterfield': ['chesterfield'],
+        'SERVPRO of Chesapeake':   ['chesapeake'],
+        'SERVPRO of Arlington':    ['arlington'],
+    };
+
+    /* =====================================================================
+     * SECTION 2 — STAFF ASSIGNMENTS  (this is the part you edit)
+     * Dropdown entries are always { value: '<employee id>', text: '<Last, First>' }.
+     * ===================================================================== */
+
+    // ---------- Shared constants ----------
+    const NOT_APPLICABLE = { value: '3347',  text: 'Not, Applicable' };
+    const MIT_JFC_TL_BURGESS = { value: '66515', text: 'Burgess, Cristine' };
+    const DIRECT_SALES   = { value: '10803', text: 'Direct, Sales' };
+    const TEAM_EXTREME   = { value: '25561', text: 'Team, Extreme' };  // Large Loss supervisor
+    const BO_NA          = { value: '3347',  text: 'Not, Applicable' };
+    const BO_RECON_ARL   = { value: '179364', text: 'Team, Recon Arlington - Back Office' };
+
+    // ---------- JFC (Coordinator) -> Mit JFC TL ----------
+    // Key = the coordinator's employee id. Add a line when a new coordinator is hired.
     const jfcToMitJfcTl = {
         '154121': { value: '216571', text: 'Fisher, Ebony' },     // Luce, Ashlee
         '192726': { value: '216571', text: 'Fisher, Ebony' },     // Oden-McIntyre, Lolita
@@ -36,7 +77,7 @@
         '214744': { value: '216571', text: 'Fisher, Ebony' },     // Winfree, Tyonna
         '211953': { value: '216571', text: 'Fisher, Ebony' },     // Harrell, Madelyn
         '193188': { value: '216571', text: 'Fisher, Ebony' },     // Ange, Diane
-        '7406':   { value: '216571', text: 'Fisher, Ebony' },     // Stroud, Kathryn (fixed from 7046)
+        '7406':   { value: '216571', text: 'Fisher, Ebony' },     // Stroud, Kathryn
         '77219':  { value: '216571', text: 'Fisher, Ebony' },     // Hubbell, Stacey
         '172368': { value: '216571', text: 'Fisher, Ebony' },
         '218021': { value: '216571', text: 'Fisher, Ebony' },
@@ -49,31 +90,25 @@
         '143694': { value: '66515', text: 'Burgess, Cristine' },  // Mason, Monica
         '173730': { value: '66515', text: 'Burgess, Cristine' },  // Moore, Tracy
         '177870': { value: '66515', text: 'Burgess, Cristine' },  // Riaz, Saud
-        '168201': { value: '66515', text: 'Burgess, Cristine' }
+        '168201': { value: '66515', text: 'Burgess, Cristine' },
     };
-    // ====================================================================
 
-    const NOT_APPLICABLE = { value: '3347', text: 'Not, Applicable' };
-    const MIT_JFC_TL_BURGESS = { value: '66515', text: 'Burgess, Cristine' };
-    const DIRECT_SALES = { value: '10803', text: 'Direct, Sales' };
-
-    // ==================== COORDINATOR OVERRIDE MAPPING ====================
-    // Some Coordinators are selected directly (no Estimator chosen at all).
-    // For these, Estimator is always "Not Applicable".
+    // ---------- Coordinator overrides ----------
+    // Some Coordinators are picked directly with no Estimator. For these, Estimator is forced
+    // to Not Applicable.
     //
     // Optional per-entry fields:
     //   supervisor            - Supervisor to set (default: Not Applicable)
     //   mitJfcTl              - Mit JFC TL to set (default: Burgess, Cristine)
-    //   office                - home office whose defaults fill the remaining
-    //                           internal fields; null = leave those fields alone
-    //   onlyWithoutEstimator  - only trigger when Estimator is blank or Not
-    //                           Applicable. Needed for coordinators who are ALSO
-    //                           an estimator's normal JFC, so picking that
-    //                           estimator doesn't get wiped by the override.
+    //   office                - home office whose defaults fill the remaining internal fields;
+    //                           null = leave those fields alone
+    //   onlyWithoutEstimator  - only fire when Estimator is blank / Not Applicable. Needed for
+    //                           coordinators who are ALSO an estimator's normal JFC, so picking
+    //                           that estimator doesn't get wiped by the override.
     const coordinatorOverrideDatabase = {
-        '154577': { name: 'Harrison, Anna', office: 'SERVPRO of Chesterfield' },
-        '217422': { name: 'Green, Dominique', office: 'SERVPRO of Arlington' },
-        '219645': { name: 'Bland, Kennedy', office: 'SERVPRO of Chesapeake' },
+        '154577': { name: 'Harrison, Anna',     office: 'SERVPRO of Chesterfield' },
+        '217422': { name: 'Green, Dominique',   office: 'SERVPRO of Arlington' },
+        '219645': { name: 'Bland, Kennedy',     office: 'SERVPRO of Chesapeake' },
 
         // Direct Sales jobs coordinated by Lolita (no estimator).
         // Lolita is also Lucas, Teddy's JFC, hence onlyWithoutEstimator.
@@ -86,46 +121,20 @@
         },
     };
 
-    // Decide whether a coordinator override should fire given the current Estimator value
-    function shouldApplyCoordinatorOverride(coordinatorValue, estimatorValue) {
-        const data = coordinatorOverrideDatabase[coordinatorValue];
-        if (!data) return false;
-        if (data.onlyWithoutEstimator) {
-            return !estimatorValue || estimatorValue === NOT_APPLICABLE.value;
-        }
-        return true;
-    }
-
-    // ==================== SUPERVISOR OVERRIDE TRIGGERS ====================
-    // Picking one of these Supervisors (with no Estimator) runs the linked
-    // coordinator override, which also fills in the Coordinator itself.
-    // Estimators whose own supervisor is Direct Sales (e.g. Morgan, Bobby)
-    // are unaffected because the trigger only fires with no Estimator.
+    // ---------- Supervisor triggers ----------
+    // Picking one of these Supervisors (with no Estimator) runs the linked coordinator override,
+    // which also fills in the Coordinator itself. Estimators whose own supervisor is Direct Sales
+    // (e.g. Morgan, Bobby) are unaffected because this only fires with no Estimator.
     const supervisorOverrideTriggers = {
         [DIRECT_SALES.value]: '192726', // Direct, Sales -> Oden-McIntyre, Lolita
     };
 
-    function getSupervisorTriggeredCoordinator(supervisorValue, estimatorValue) {
-        const coord = supervisorOverrideTriggers[supervisorValue];
-        if (!coord) return null;
-        if (estimatorValue && estimatorValue !== NOT_APPLICABLE.value) return null;
-        return coord;
-    }
-
-    // While an override is writing fields, ignore the change events it causes
-    // (prevents the Coordinator/Supervisor monitors from re-triggering in a loop)
-    let overrideBusyUntil = 0;
-    // ====================================================================
-
-    // Large Loss supervisor
-    const TEAM_EXTREME = { value: '25561', text: 'Team, Extreme' };
-
-    // Shared recon back-office values
-    const BO_NA = { value: '3347', text: 'Not, Applicable' };
-    const BO_RECON_ARL = { value: '179364', text: 'Team, Recon Arlington - Back Office' };
-
-    // Estimator database with supervisor and JFC mappings
-    // Verified against Teams List dated 10.30.2026
+    // ---------- Estimators ----------
+    // Key = estimator employee id. Verified against Teams List dated 10.30.2026
+    //   supervisor  - Supervisor dropdown
+    //   jfc         - Coordinator dropdown (also drives Mit JFC TL through jfcToMitJfcTl)
+    //   office      - key of officeConfigs; supplies every other internal field
+    //   backOffice  - optional; overrides the office's default Back Office Team
     const estimatorDatabase = {
         // ===== CHESTERFIELD =====
         // Team One (Phil Griffith)
@@ -185,7 +194,7 @@
         '3762':   { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '192734', text: 'Carden, Valerie' }, office: 'SERVPRO of Chesapeake' },   // Proffitt, Matthew
         '173718': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },      // Luther, Susanne
         '211361': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '143694', text: 'Mason, Monica' }, office: 'SERVPRO of Chesapeake' },     // Price, Brittany
-                '173740': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Davis, Sean  // Team TBD per list
+        '173740': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Davis, Sean (team TBD per list)
 
         // Contents
         '161878': { supervisor: { value: '86750', text: 'Team, Chesapeake - Contents' }, jfc: { value: '191444', text: 'Echeverria, Cristal' }, office: 'SERVPRO of Chesapeake' }, // Kimbrough, Brandi
@@ -210,22 +219,25 @@
 
         // ===== ARLINGTON =====
         // Team Water
-        '177893': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },               // Fernandez, Alexis
-        '177894': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },               // Khalaf, Qusay
-        '193238': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '192726', text: 'Oden-McIntyre, Lolita' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                  // Lucas, Teddy
-        '217215': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },               // Rodriguez, Carlos
+        '177893': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Fernandez, Alexis
+        '177894': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Khalaf, Qusay
+        '193238': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '192726', text: 'Oden-McIntyre, Lolita' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },          // Lucas, Teddy
+        '217215': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Rodriguez, Carlos
         // Team Contents
-        '214587': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '177870', text: 'Riaz, Saud' }, office: 'SERVPRO of Arlington', backOffice: { value: '179362', text: 'Team, Contents - Arlington' } },     // Hill, Anizja
+        '214587': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '177870', text: 'Riaz, Saud' }, office: 'SERVPRO of Arlington', backOffice: { value: '179362', text: 'Team, Contents - Arlington' } },        // Hill, Anizja
 
         // Team Rec Arlington (Jeremy McCallister)
         '190914': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '193188', text: 'Ange, Diane' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },     // Albrich, Al
         '204894': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '193188', text: 'Ange, Diane' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },     // Guy, Daniel
         '220119': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '193188', text: 'Ange, Diane' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },     // Vinson, Royce
-        '177898': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL }, // Sines, Jason
-        '216489': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL }, // Dunlap, Stephen
-        '220118': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL }, // Orlowski, Shane
+        '177898': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },   // Sines, Jason
+        '216489': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },   // Dunlap, Stephen
+        '220118': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '7406', text: 'Stroud, Kathryn' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },   // Orlowski, Shane
     };
 
+    // ---------- Office-wide defaults ----------
+    // Everything that is NOT Estimator / Supervisor / Coordinator. Labels must match the
+    // field labels on the page exactly.
     const officeConfigs = {
         'SERVPRO of Chesterfield': {
             'Foreperson':       { value: '3347', text: 'Not, Applicable' },
@@ -289,27 +301,72 @@
         },
     };
 
+    // ---------- External participants (Create page only) ----------
+    // Key = the control's id SUFFIX (the part after "ExternalParticipants_"). The long
+    // ctl00_ContentPlaceHolder1_... prefix is matched automatically.
+    // Only fills boxes that are still empty.
     const defaultExternalParticipants = {
-        //'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemCompanyParticipantCombobox_2':    { value: '2169730', text: 'Not Applicable' },
-        //'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemIndividualParticipantCombobox_4': { value: '8189271', text: 'Applicable, Not' },
-        'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemCompanyParticipantCombobox_5':    { value: '685334', text: 'Not Applicable' },
-        'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemIndividualParticipantCombobox_9': { value: '8303624', text: 'Applicable, Not' },
-        'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemCompanyParticipantCombobox_24':   { value: '997313', text: 'not applicable' },
-        'ctl00_ContentPlaceHolder1_JobParentInformation_ExternalParticipants_SystemIndividualParticipantCombobox_33':{ value: '3450405', text: 'Applicable, Not' },
+        //'SystemCompanyParticipantCombobox_2':     { value: '2169730', text: 'Not Applicable' },
+        //'SystemIndividualParticipantCombobox_4':  { value: '8189271', text: 'Applicable, Not' },
+        'SystemCompanyParticipantCombobox_5':     { value: '685334',  text: 'Not Applicable' },
+        'SystemIndividualParticipantCombobox_9':  { value: '8303624', text: 'Applicable, Not' },
+        'SystemCompanyParticipantCombobox_24':    { value: '997313',  text: 'not applicable' },
+        'SystemIndividualParticipantCombobox_33': { value: '3450405', text: 'Applicable, Not' },
     };
 
-    // ==================== HELPER FUNCTIONS ====================
+    /* =====================================================================
+     * SECTION 3 — ENGINE  (no need to edit below this line)
+     * ===================================================================== */
 
+    const PARTICIPANT_SELECTOR = 'div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox';
+    const SKIP_IN_OFFICE_PASS = ['Estimator', 'Supervisor', 'Coordinator'];
+
+    // True while the Job edit modal is open (changes how external defaults are handled)
+    let isEditMode = false;
+
+    function log(...args) { if (SETTINGS.debug) console.log('[Autofill]', ...args); }
+
+    // ---------- Coordinator / supervisor override lookups ----------
+    function shouldApplyCoordinatorOverride(coordinatorValue, estimatorValue) {
+        const data = coordinatorOverrideDatabase[coordinatorValue];
+        if (!data) return false;
+        if (data.onlyWithoutEstimator) {
+            return !estimatorValue || estimatorValue === NOT_APPLICABLE.value;
+        }
+        return true;
+    }
+
+    function getSupervisorTriggeredCoordinator(supervisorValue, estimatorValue) {
+        const coord = supervisorOverrideTriggers[supervisorValue];
+        if (!coord) return null;
+        if (estimatorValue && estimatorValue !== NOT_APPLICABLE.value) return null;
+        return coord;
+    }
+
+    // ---------- DOM helpers ----------
     function getParticipantLabel(comboBoxElement) {
-        const parentTable = comboBoxElement.closest('table[style="width: 100%;"]');
-        if (!parentTable) return null;
-        const labelSpan = parentTable.querySelector('.DashLabelFontStyle');
-        return labelSpan ? labelSpan.textContent.trim() : null;
+        const direct = comboBoxElement.closest('table[style="width: 100%;"]');
+        if (direct) {
+            const l = direct.querySelector('.DashLabelFontStyle');
+            if (l) return l.textContent.trim();
+        }
+        // Fallback: walk up through enclosing tables until one holds a label
+        let t = comboBoxElement.parentElement ? comboBoxElement.parentElement.closest('table') : null;
+        while (t) {
+            const l = t.querySelector('.DashLabelFontStyle');
+            if (l) return l.textContent.trim();
+            t = t.parentElement ? t.parentElement.closest('table') : null;
+        }
+        return null;
     }
 
     function isCompensationPlanDropdown(comboBoxElement) {
-        const id = comboBoxElement.id || '';
-        return id.includes('CompensationPlanComboBox');
+        return (comboBoxElement.id || '').includes('CompensationPlanComboBox');
+    }
+
+    function getParticipantDropdowns(context) {
+        return Array.from(context.querySelectorAll(PARTICIPANT_SELECTOR))
+            .filter(d => !isCompensationPlanDropdown(d));
     }
 
     function getCurrentDropdownValue(comboBoxElement) {
@@ -317,8 +374,8 @@
         const hiddenField = comboBoxElement.querySelector('input[type="hidden"][name*="_ClientState"]');
         if (!input || !hiddenField) return null;
         try {
-            const clientState = JSON.parse(hiddenField.value);
-            return { value: clientState.value, text: clientState.text || input.value };
+            const cs = JSON.parse(hiddenField.value);
+            return { value: cs.value, text: cs.text || input.value };
         } catch (e) {
             return { value: '', text: input.value };
         }
@@ -332,40 +389,48 @@
         return comboBoxElement.offsetParent !== null;
     }
 
-    // Find a single participant dropdown by its label within a given context (document or iframe doc)
     function findParticipantDropdownByLabel(context, label) {
-        const dropdowns = context.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox');
         let found = null;
-        dropdowns.forEach(dropdown => {
-            if (isCompensationPlanDropdown(dropdown)) return;
-            if (getParticipantLabel(dropdown) === label) found = dropdown;
-        });
+        getParticipantDropdowns(context).forEach(d => { if (getParticipantLabel(d) === label) found = d; });
         return found;
     }
 
-    function setDropdownValue(comboBoxElement, value, text, forceUpdate = false, retryCount = 0) {
+    // Selected value ('' if empty), or null if the dropdown isn't in the DOM yet
+    function getComboValue(doc, label) {
+        const dd = findParticipantDropdownByLabel(doc, label);
+        if (!dd) return null;
+        const hf = dd.querySelector('input[type="hidden"][name*="_ClientState"]');
+        if (!hf) return null;
+        try { return JSON.parse(hf.value).value || ''; }
+        catch (e) { return ''; }
+    }
+
+    // Office key (a key of officeConfigs) for the Office dropdown: null = no Office field on this
+    // document, '' = nothing selected / unrecognised name
+    function getSelectedOfficeKey(doc) {
+        const dd = doc.querySelector(OFFICE_FIELD_SELECTOR);
+        if (!dd) return null;
+        const cur = getCurrentDropdownValue(dd);
+        const txt = ((cur && cur.text) || '').toLowerCase();
+        if (!txt) return '';
+        for (const key of Object.keys(OFFICE_ALIASES)) {
+            if (OFFICE_ALIASES[key].some(a => txt.includes(a.toLowerCase()))) return key;
+        }
+        return '';
+    }
+
+    function setDropdownValue(comboBoxElement, value, text, retryCount = 0) {
         const maxRetries = 3;
         const retryDelay = 300;
 
         const input = comboBoxElement.querySelector('input.rcbInput');
         const hiddenField = comboBoxElement.querySelector('input[type="hidden"][name*="_ClientState"]');
 
-        if (!input || !hiddenField) {
+        if (!input || !hiddenField || !isDropdownReady(comboBoxElement)) {
             if (retryCount < maxRetries) {
-                setTimeout(() => setDropdownValue(comboBoxElement, value, text, forceUpdate, retryCount + 1), retryDelay);
-                return false;
+                setTimeout(() => setDropdownValue(comboBoxElement, value, text, retryCount + 1), retryDelay);
             }
             return false;
-        }
-
-        if (!isDropdownReady(comboBoxElement) && retryCount < maxRetries) {
-            setTimeout(() => setDropdownValue(comboBoxElement, value, text, forceUpdate, retryCount + 1), retryDelay);
-            return false;
-        }
-
-        const fieldId = input.id || input.name;
-        if (!forceUpdate && userModifiedFields.has(fieldId)) {
-            return true;
         }
 
         input.value = text;
@@ -379,127 +444,120 @@
 
         input.dispatchEvent(new Event('change', { bubbles: true }));
         hiddenField.dispatchEvent(new Event('change', { bubbles: true }));
-        console.log(`✓ Set ${fieldId} → ${text}`);
+        log(`Set ${input.id || input.name} -> ${text}`);
         return true;
     }
 
     function waitForDropdownsReady(context, callback, timeout = 5000) {
         const startTime = Date.now();
-        function checkReady() {
-            const dropdowns = context.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox');
-            if (dropdowns.length === 0) {
-                if (Date.now() - startTime < timeout) { setTimeout(checkReady, 200); return; }
-                callback(); return;
-            }
-            let readyCount = 0;
-            dropdowns.forEach(d => { if (!isCompensationPlanDropdown(d) && isDropdownReady(d)) readyCount++; });
-            if (readyCount > 0 || Date.now() - startTime >= timeout) { callback(); }
-            else { setTimeout(checkReady, 200); }
-        }
-        checkReady();
+        (function check() {
+            const dropdowns = getParticipantDropdowns(context);
+            const ready = dropdowns.some(isDropdownReady);
+            if (ready || Date.now() - startTime >= timeout) { callback(); return; }
+            setTimeout(check, 200);
+        })();
     }
 
-    // ==================== APPLY ESTIMATOR CONFIG ====================
+    // Marketing is the one office-wide field we never clobber if somebody already chose a real value
+    function marketingHasRealValue(dropdown) {
+        const cur = getCurrentDropdownValue(dropdown);
+        return !!(cur && cur.value && cur.value !== '3347' && cur.text !== 'Select');
+    }
 
+    // Fill every office-wide field except those in `skipLabels` from an office config
+    function applyOfficeWideFields(context, officeConfig, skipLabels) {
+        getParticipantDropdowns(context).forEach(dropdown => {
+            const label = getParticipantLabel(dropdown);
+            if (!label || skipLabels.includes(label) || !officeConfig[label]) return;
+            if (label === 'Marketing' && marketingHasRealValue(dropdown)) {
+                log('Preserving Marketing value');
+                return;
+            }
+            const s = officeConfig[label];
+            setDropdownValue(dropdown, s.value, s.text);
+        });
+    }
+
+    // ---------- External participant defaults (only fills empty boxes) ----------
+    function setExternalParticipantDefaults() {
+        if (!SETTINGS.applyExternalDefaults) return;
+        Object.keys(defaultExternalParticipants).forEach(suffix => {
+            const element = document.querySelector(`div.RadComboBox[id$="_ExternalParticipants_${suffix}"]`);
+            if (!element) return;
+            const cur = getCurrentDropdownValue(element);
+            if (cur && cur.value) return; // already has something — leave it alone
+            const setting = defaultExternalParticipants[suffix];
+            setDropdownValue(element, setting.value, setting.text);
+        });
+    }
+
+    // ---------- Apply: Office ----------
+    function applyOfficeConfig(officeName, context = document) {
+        const config = officeConfigs[officeName];
+        if (!config) return;
+        log('Applying office config:', officeName);
+        waitForDropdownsReady(context, () => {
+            applyOfficeWideFields(context, config, SKIP_IN_OFFICE_PASS);
+            if (context === document) setTimeout(setExternalParticipantDefaults, 200);
+        });
+    }
+
+    // ---------- Apply: Estimator ----------
     function applyEstimatorConfig(estimatorValue, context = document) {
         const estimatorData = estimatorDatabase[estimatorValue];
-        if (!estimatorData) { console.warn('Estimator ID not in estimatorDatabase:', estimatorValue); return; }
+        if (!estimatorData) { console.warn('[Autofill] Estimator ID not in estimatorDatabase:', estimatorValue); return; }
 
         waitForDropdownsReady(context, () => {
-            const participantDropdowns = context.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox');
             const officeConfig = officeConfigs[estimatorData.office];
+            const byLabel = (label, fn) => {
+                const dd = findParticipantDropdownByLabel(context, label);
+                if (dd) fn(dd);
+            };
 
             // Stage 1: Supervisor
-            participantDropdowns.forEach(dropdown => {
-                if (isCompensationPlanDropdown(dropdown)) return;
-                const label = getParticipantLabel(dropdown);
-                if (label === 'Supervisor' && estimatorData.supervisor) {
-                    setDropdownValue(dropdown, estimatorData.supervisor.value, estimatorData.supervisor.text, true);
-                }
+            byLabel('Supervisor', dd => {
+                if (estimatorData.supervisor) setDropdownValue(dd, estimatorData.supervisor.value, estimatorData.supervisor.text);
             });
 
             // Stage 2: Coordinator
-            setTimeout(() => {
-                participantDropdowns.forEach(dropdown => {
-                    if (isCompensationPlanDropdown(dropdown)) return;
-                    const label = getParticipantLabel(dropdown);
-                    if (label === 'Coordinator' && estimatorData.jfc) {
-                        setDropdownValue(dropdown, estimatorData.jfc.value, estimatorData.jfc.text, true);
-                    }
-                });
-            }, 150);
+            setTimeout(() => byLabel('Coordinator', dd => {
+                if (estimatorData.jfc) setDropdownValue(dd, estimatorData.jfc.value, estimatorData.jfc.text);
+            }), 150);
 
             // Stage 3: Back Office Team
-            setTimeout(() => {
-                participantDropdowns.forEach(dropdown => {
-                    if (isCompensationPlanDropdown(dropdown)) return;
-                    const label = getParticipantLabel(dropdown);
-                    if (label === 'Back Office Team') {
-                        const bo = estimatorData.backOffice
-                            || (officeConfig && officeConfig['Back Office Team'])
-                            || { value: '3347', text: 'Not, Applicable' };
-                        setDropdownValue(dropdown, bo.value, bo.text, true);
-                    }
-                });
-            }, 300);
+            setTimeout(() => byLabel('Back Office Team', dd => {
+                const bo = estimatorData.backOffice
+                    || (officeConfig && officeConfig['Back Office Team'])
+                    || NOT_APPLICABLE;
+                setDropdownValue(dd, bo.value, bo.text);
+            }), 300);
 
             // Stage 4: Mit JFC TL
-            setTimeout(() => {
-                participantDropdowns.forEach(dropdown => {
-                    if (isCompensationPlanDropdown(dropdown)) return;
-                    const label = getParticipantLabel(dropdown);
-                    if (label === 'Mit JFC TL') {
-                        const mitConfig = estimatorData.jfc && jfcToMitJfcTl[estimatorData.jfc.value];
-                        if (mitConfig) {
-                            setDropdownValue(dropdown, mitConfig.value, mitConfig.text, true);
-                        } else if (officeConfig && officeConfig['Mit JFC TL']) {
-                            const s = officeConfig['Mit JFC TL'];
-                            setDropdownValue(dropdown, s.value, s.text, true);
-                        }
-                    }
-                });
-            }, 450);
+            setTimeout(() => byLabel('Mit JFC TL', dd => {
+                const mit = estimatorData.jfc && jfcToMitJfcTl[estimatorData.jfc.value];
+                if (mit) setDropdownValue(dd, mit.value, mit.text);
+                else if (officeConfig && officeConfig['Mit JFC TL']) {
+                    const s = officeConfig['Mit JFC TL'];
+                    setDropdownValue(dd, s.value, s.text);
+                }
+            }), 450);
 
-            // Stage 5: Remaining office-wide fields.
-            // Always run this (not just in edit mode) — on the Create Job page these
-            // fields are normally seeded once by the Office dropdown, but if a
-            // Coordinator override previously filled them with a *different*
-            // office's defaults, changing the Estimator afterward needs to
-            // re-sync everything to the newly selected estimator's office.
+            // Stage 5: Remaining office-wide fields from the estimator's home office.
+            // Always runs, so switching estimators across offices re-syncs everything.
             if (officeConfig) {
                 setTimeout(() => {
-                    participantDropdowns.forEach(dropdown => {
-                        if (isCompensationPlanDropdown(dropdown)) return;
-                        const label = getParticipantLabel(dropdown);
-                        if (!label || ['Estimator', 'Supervisor', 'Coordinator', 'Back Office Team', 'Mit JFC TL'].includes(label)) return;
-                        if (!officeConfig[label]) return;
-
-                        if (label === 'Marketing') {
-                            const cur = getCurrentDropdownValue(dropdown);
-                            if (cur && cur.value && cur.value !== '' && cur.value !== '3347' && cur.text !== 'Select') {
-                                console.log(`Preserving Marketing value: ${cur.text}`);
-                                return;
-                            }
-                        }
-                        const s = officeConfig[label];
-                        setDropdownValue(dropdown, s.value, s.text, true);
-                    });
-
-                    if (!isEditMode) {
-                        setTimeout(() => setExternalParticipantDefaults(), 200);
-                    }
+                    applyOfficeWideFields(context, officeConfig,
+                        ['Estimator', 'Supervisor', 'Coordinator', 'Back Office Team', 'Mit JFC TL']);
+                    if (!isEditMode && context === document) setTimeout(setExternalParticipantDefaults, 200);
                 }, 600);
             }
         });
     }
 
-    // ==================== APPLY COORDINATOR OVERRIDE ====================
-    // Triggered when Coordinator is one of the special-case people in
-    // coordinatorOverrideDatabase. Estimator is forced to Not Applicable,
-    // Supervisor and Mit JFC TL come from the entry (or the N/A / Burgess
-    // defaults), and if the entry has an office, every other internal
-    // participant field gets that office's defaults.
-
+    // ---------- Apply: Coordinator override ----------
+    // Estimator -> Not Applicable, Coordinator -> this person, Supervisor / Mit JFC TL from the
+    // entry (or N/A / Burgess defaults), and if the entry has an office, every other internal
+    // field gets that office's defaults.
     function applyCoordinatorOverride(coordinatorValue, context = document) {
         const overrideData = coordinatorOverrideDatabase[coordinatorValue];
         if (!overrideData) return;
@@ -507,118 +565,79 @@
         const supervisor = overrideData.supervisor || NOT_APPLICABLE;
         const mitJfcTl = overrideData.mitJfcTl || MIT_JFC_TL_BURGESS;
 
-        overrideBusyUntil = Date.now() + 1500;
-
         waitForDropdownsReady(context, () => {
-            overrideBusyUntil = Date.now() + 1500; // staged writes finish ~650ms later
+            const byLabel = (label, fn) => {
+                const dd = findParticipantDropdownByLabel(context, label);
+                if (dd) fn(dd);
+            };
 
-            // Stage 1: Estimator -> Not Applicable, Coordinator -> this person
-            // (Coordinator is set here so a Supervisor-triggered override fills it in)
-            const estimatorDropdown = findParticipantDropdownByLabel(context, 'Estimator');
-            if (estimatorDropdown) {
-                setDropdownValue(estimatorDropdown, NOT_APPLICABLE.value, NOT_APPLICABLE.text, true);
-            }
-            const coordinatorDropdown = findParticipantDropdownByLabel(context, 'Coordinator');
-            if (coordinatorDropdown) {
-                const cur = getCurrentDropdownValue(coordinatorDropdown);
-                if (!cur || cur.value !== coordinatorValue) {
-                    setDropdownValue(coordinatorDropdown, coordinatorValue, overrideData.name, true);
-                }
-            }
+            // Stage 1: Estimator -> N/A, Coordinator -> this person
+            byLabel('Estimator', dd => setDropdownValue(dd, NOT_APPLICABLE.value, NOT_APPLICABLE.text));
+            byLabel('Coordinator', dd => {
+                const cur = getCurrentDropdownValue(dd);
+                if (!cur || cur.value !== coordinatorValue) setDropdownValue(dd, coordinatorValue, overrideData.name);
+            });
 
             // Stage 2: Supervisor
-            setTimeout(() => {
-                const supervisorDropdown = findParticipantDropdownByLabel(context, 'Supervisor');
-                if (supervisorDropdown) {
-                    setDropdownValue(supervisorDropdown, supervisor.value, supervisor.text, true);
-                }
-            }, 150);
+            setTimeout(() => byLabel('Supervisor', dd => setDropdownValue(dd, supervisor.value, supervisor.text)), 150);
 
             // Stage 3: Mit JFC TL
-            setTimeout(() => {
-                const mitDropdown = findParticipantDropdownByLabel(context, 'Mit JFC TL');
-                if (mitDropdown) {
-                    setDropdownValue(mitDropdown, mitJfcTl.value, mitJfcTl.text, true);
-                }
-            }, 300);
+            setTimeout(() => byLabel('Mit JFC TL', dd => setDropdownValue(dd, mitJfcTl.value, mitJfcTl.text)), 300);
 
-            // Stage 4: Remaining internal participant fields -> home-office defaults
-            const officeConfig = overrideData.office ? officeConfigs[overrideData.office] : null;
+            // Stage 4: Remaining internal fields -> home-office defaults
             setTimeout(() => {
+                const officeConfig = overrideData.office ? officeConfigs[overrideData.office] : null;
                 if (officeConfig) {
-                    const participantDropdowns = context.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox');
-                    participantDropdowns.forEach(dropdown => {
-                        if (isCompensationPlanDropdown(dropdown)) return;
-                        const label = getParticipantLabel(dropdown);
-                        if (!label || ['Estimator', 'Supervisor', 'Coordinator', 'Mit JFC TL'].includes(label)) return;
-                        if (!officeConfig[label]) return;
-
-                        if (label === 'Marketing') {
-                            const cur = getCurrentDropdownValue(dropdown);
-                            if (cur && cur.value && cur.value !== '' && cur.value !== '3347' && cur.text !== 'Select') {
-                                console.log(`Preserving Marketing value: ${cur.text}`);
-                                return;
-                            }
-                        }
-                        const s = officeConfig[label];
-                        setDropdownValue(dropdown, s.value, s.text, true);
-                    });
+                    applyOfficeWideFields(context, officeConfig, ['Estimator', 'Supervisor', 'Coordinator', 'Mit JFC TL']);
                 }
-
-                // On the create-job page also reset external participant defaults
-                if (context === document) {
-                    setTimeout(() => setExternalParticipantDefaults(), 200);
-                }
+                if (context === document) setTimeout(setExternalParticipantDefaults, 200);
             }, 450);
         });
     }
 
-    // ==================== EDIT MODAL + JOB PAGE WATCHER (polling) ====================
+    // ---------- Watcher (polling) ----------
+    // One engine, two modes:
+    //   'page'  - the main document (Create Claim / Create Job). Watches Office, Estimator,
+    //             Coordinator and Supervisor.
+    //   'modal' - the edit modal iframe on Job pages. Watches Estimator, Coordinator, Supervisor.
+    // Polling (instead of change-event hooks) is deliberate: Telerik combos don't reliably
+    // fire DOM events when an item is picked.
+
+    function isCreatePage() {
+        return CREATE_PAGE_PATTERNS.some(re => re.test(window.location.pathname));
+    }
 
     function isJobPage() {
         return /\/Enterprise\/Module\/Job\//i.test(window.location.pathname);
     }
 
-    // Returns the selected value ('' if empty), or null if the dropdown isn't in the DOM yet
-    function getComboValue(doc, label) {
-        const dd = findParticipantDropdownByLabel(doc, label);
-        if (!dd) return null;
-        const hf = dd.querySelector('input[type="hidden"][name*="_ClientState"]');
-        if (!hf) return null;
-        try { return JSON.parse(hf.value).value || ''; }
-        catch (e) { return ''; }
-    }
-
-    function startJobPageModalWatcher() {
-        if (!isJobPage()) return;
-        console.log('Job page detected — starting polling modal watcher');
-
-        const s = {
-            doc: null,          // iframe document of the current modal session
+    function startWatcher(mode) {
+        const blank = () => ({
+            doc: null,          // document being watched
             readyAt: 0,         // when the Estimator dropdown first became ready
             initialized: false, // baseline taken / initial config applied
-            lastEst: null,
-            lastCoord: null,
-            lastSup: null,
+            lastOffice: '', lastEst: null, lastCoord: null, lastSup: null,
             busyUntil: 0,       // ignore changes caused by our own writes
-            resync: false
-        };
+            resync: false,
+        });
+        const s = blank();
 
         function endSession() {
-            if (s.doc) console.log('Edit modal closed');
-            s.doc = null; s.readyAt = 0; s.initialized = false;
-            s.lastEst = null; s.lastCoord = null; s.lastSup = null; s.busyUntil = 0; s.resync = false;
-            isEditMode = false;
-            userModifiedFields.clear();
+            if (mode === 'modal' && s.doc) log('Edit modal closed');
+            Object.assign(s, blank());
+            if (mode === 'modal') isEditMode = false;
+        }
+
+        function remember(est, coord, sup, office) {
+            s.lastEst = est; s.lastCoord = coord; s.lastSup = sup; s.lastOffice = office;
         }
 
         function runConfig(est, coord) {
-            // Special-case Coordinator takes priority (when its conditions are met)
             if (coord && shouldApplyCoordinatorOverride(coord, est)) {
-                console.log('Applying coordinator override for', coord);
+                log('Applying coordinator override for', coord);
                 applyCoordinatorOverride(coord, s.doc);
             } else if (est) {
-                console.log('Applying estimator config for', est);
+                log('Applying estimator config for', est);
                 applyEstimatorConfig(est, s.doc);
             } else {
                 return false;
@@ -628,61 +647,82 @@
             return true;
         }
 
+        function getDoc() {
+            if (mode === 'page') return document;
+
+            const modal = document.querySelector('#RadWindowWrapper_ctl00_ContentPlaceHolder1_RadWindow_Common');
+            const visible = modal && modal.offsetParent !== null && modal.style.display !== 'none';
+            if (!visible) return null;
+            const iframe = modal.querySelector('iframe[name="RadWindow_Common"]');
+            if (!iframe) return null;
+            let doc = null;
+            try { doc = iframe.contentDocument || iframe.contentWindow.document; }
+            catch (e) { return null; }
+            if (!doc || doc.readyState !== 'complete' || !doc.body) return null;
+            return doc;
+        }
+
         function tick() {
             try {
-                const modal = document.querySelector('#RadWindowWrapper_ctl00_ContentPlaceHolder1_RadWindow_Common');
-                const visible = modal && modal.offsetParent !== null && modal.style.display !== 'none';
-                if (!visible) { if (s.doc) endSession(); return; }
+                const doc = getDoc();
+                if (!doc) { if (s.doc) endSession(); return; }
 
-                const iframe = modal.querySelector('iframe[name="RadWindow_Common"]');
-                if (!iframe) return;
-
-                let doc = null;
-                try { doc = iframe.contentDocument || iframe.contentWindow.document; }
-                catch (e) { return; }
-                if (!doc || doc.readyState !== 'complete' || !doc.body) return;
-
-                // A new document object = a new modal session, even if the iframe element is reused
+                // A new document object = a new session, even if the iframe element is reused
                 if (doc !== s.doc) {
                     endSession();
                     s.doc = doc;
-                    isEditMode = true;
-                    console.log('Edit modal document detected — new session');
+                    if (mode === 'modal') { isEditMode = true; log('Edit modal document detected — new session'); }
                 }
 
                 if (Date.now() < s.busyUntil) return;
 
                 const est = getComboValue(doc, 'Estimator');
-                if (est === null) return; // not rendered yet; just try again next tick
+                if (est === null) return; // not rendered yet
                 const estDropdown = findParticipantDropdownByLabel(doc, 'Estimator');
                 if (!estDropdown || !isDropdownReady(estDropdown)) return;
 
-                const coordRaw = getComboValue(doc, 'Coordinator');
-                const coord = coordRaw === null ? '' : coordRaw;
+                const coord = getComboValue(doc, 'Coordinator') || '';
+                const sup = getComboValue(doc, 'Supervisor') || '';
+                const office = mode === 'page' ? (getSelectedOfficeKey(doc) || '') : '';
 
-                const supRaw = getComboValue(doc, 'Supervisor');
-                const sup = supRaw === null ? '' : supRaw;
-
-                // Let the modal settle briefly before the first apply
+                // Let the page settle briefly before the first apply
                 if (!s.readyAt) { s.readyAt = Date.now(); return; }
                 if (Date.now() - s.readyAt < 600) return;
 
                 // After our own writes finish, take a new baseline without re-triggering
-                if (s.resync) {
-                    s.lastEst = est; s.lastCoord = coord; s.lastSup = sup; s.resync = false;
-                    return;
-                }
+                if (s.resync) { remember(est, coord, sup, office); s.resync = false; return; }
 
                 if (!s.initialized) {
                     s.initialized = true;
-                    s.lastEst = est; s.lastCoord = coord; s.lastSup = sup;
-                    runConfig(est, coord);
+                    remember(est, coord, sup, office);
+                    if (mode === 'page') {
+                        const key = office || SETTINGS.defaultOffice;
+                        if (key) applyOfficeConfig(key, doc);
+                        // Something (e.g. another system) may have pre-filled these — honour them
+                        if (est || coord) setTimeout(() => runConfig(est, coord), 500);
+                        s.busyUntil = Date.now() + 2500;
+                        s.resync = true;
+                    } else {
+                        runConfig(est, coord);
+                    }
+                    return;
+                }
+
+                // Office changed (page mode): refill office-wide fields, then re-apply the estimator
+                // / coordinator logic on top so their specific Back Office / Mit JFC TL values win
+                if (mode === 'page' && office && office !== s.lastOffice) {
+                    remember(est, coord, sup, office);
+                    log('Office changed to', office);
+                    applyOfficeConfig(office, doc);
+                    if (est || coord) setTimeout(() => runConfig(est, coord), 500);
+                    s.busyUntil = Date.now() + 2500;
+                    s.resync = true;
                     return;
                 }
 
                 // Coordinator changed to a special-case person
                 if (coord !== s.lastCoord && coord && shouldApplyCoordinatorOverride(coord, est)) {
-                    s.lastCoord = coord; s.lastEst = est; s.lastSup = sup;
+                    remember(est, coord, sup, office);
                     runConfig(est, coord);
                     return;
                 }
@@ -691,8 +731,8 @@
                 if (sup !== s.lastSup) {
                     const triggered = getSupervisorTriggeredCoordinator(sup, est);
                     if (triggered) {
-                        s.lastSup = sup; s.lastCoord = coord; s.lastEst = est;
-                        console.log('Supervisor', sup, 'triggered coordinator override for', triggered);
+                        remember(est, coord, sup, office);
+                        log('Supervisor', sup, 'triggered coordinator override for', triggered);
                         runConfig(est, triggered);
                         return;
                     }
@@ -700,237 +740,87 @@
 
                 // Estimator changed
                 if (est !== s.lastEst && est) {
-                    s.lastEst = est; s.lastCoord = coord; s.lastSup = sup;
+                    remember(est, coord, sup, office);
                     if (!estimatorDatabase[est]) {
-                        console.warn('Estimator ID not in estimatorDatabase:', est);
+                        console.warn('[Autofill] Estimator ID not in estimatorDatabase:', est);
                         return;
                     }
-                    runConfig(est, ''); // estimator change should use estimator logic
+                    runConfig(est, ''); // estimator change uses estimator logic
                     return;
                 }
 
-                s.lastEst = est; s.lastCoord = coord; s.lastSup = sup;
+                remember(est, coord, sup, office);
             } catch (e) {
-                console.error('Modal watcher error:', e);
+                console.error('[Autofill] Watcher error:', e);
             }
         }
 
+        log(`Starting ${mode} watcher`);
         setInterval(tick, 500);
     }
 
-    // ==================== CREATE JOB PAGE ====================
-
-    function setupEstimatorMonitor() {
-        waitForDropdownsReady(document, () => {
-            const participantDropdowns = document.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox');
-            let estimatorDropdown = null;
-
-            participantDropdowns.forEach(dropdown => {
-                if (isCompensationPlanDropdown(dropdown)) return;
-                const label = getParticipantLabel(dropdown);
-                if (label === 'Estimator') estimatorDropdown = dropdown;
-            });
-
-            if (!estimatorDropdown) return;
-
-            const estimatorInput = estimatorDropdown.querySelector('input.rcbInput');
-            const estimatorHiddenField = estimatorDropdown.querySelector('input[type="hidden"][name*="_ClientState"]');
-            if (!estimatorInput || !estimatorHiddenField) return;
-
-            const observer = new MutationObserver(mutations => {
-                mutations.forEach(m => {
-                    if (m.type === 'attributes' && m.attributeName === 'value') {
-                        try {
-                            const cs = JSON.parse(estimatorHiddenField.value);
-                            if (cs && cs.value) setTimeout(() => applyEstimatorConfig(cs.value), 200);
-                        } catch (e) {}
-                    }
-                });
-            });
-            observer.observe(estimatorHiddenField, { attributes: true, attributeFilter: ['value'] });
-
-            estimatorInput.addEventListener('change', () => {
-                setTimeout(() => {
-                    try {
-                        const cs = JSON.parse(estimatorHiddenField.value);
-                        if (cs && cs.value) applyEstimatorConfig(cs.value);
-                    } catch (e) {}
-                }, 200);
-            });
+    // ---------- Console helpers ----------
+    // From the browser console:  ServproAutofill.dump()                 current Office + every participant
+    //                            ServproAutofill.list('Office')         load & print the Office options
+    //                            ServproAutofill.list('Estimator')      load & print a dropdown's options
+    //                                                                   (also flags database IDs not in the list)
+    function dump() {
+        const rows = [];
+        const office = document.querySelector(OFFICE_FIELD_SELECTOR);
+        if (office) { const c = getCurrentDropdownValue(office); rows.push({ field: 'Office', value: c.value, text: c.text }); }
+        getParticipantDropdowns(document).forEach(d => {
+            const c = getCurrentDropdownValue(d) || {};
+            rows.push({ field: getParticipantLabel(d), value: c.value, text: c.text });
         });
+        console.table(rows);
+        return rows;
     }
 
-    function setupCoordinatorMonitor() {
-        waitForDropdownsReady(document, () => {
-            const coordinatorDropdown = findParticipantDropdownByLabel(document, 'Coordinator');
-            if (!coordinatorDropdown) return;
-
-            const coordinatorInput = coordinatorDropdown.querySelector('input.rcbInput');
-            const coordinatorHiddenField = coordinatorDropdown.querySelector('input[type="hidden"][name*="_ClientState"]');
-            if (!coordinatorInput || !coordinatorHiddenField) return;
-
-            // Check the current Coordinator + Estimator and fire the override if it applies
-            function checkCoordinator() {
-                if (Date.now() < overrideBusyUntil) return;
-                try {
-                    const cs = JSON.parse(coordinatorHiddenField.value);
-                    const est = getComboValue(document, 'Estimator') || '';
-                    if (cs && cs.value && shouldApplyCoordinatorOverride(cs.value, est)) {
-                        applyCoordinatorOverride(cs.value);
-                    }
-                } catch (e) {}
-            }
-
-            const observer = new MutationObserver(mutations => {
-                mutations.forEach(m => {
-                    if (m.type === 'attributes' && m.attributeName === 'value') {
-                        setTimeout(checkCoordinator, 200);
-                    }
-                });
-            });
-            observer.observe(coordinatorHiddenField, { attributes: true, attributeFilter: ['value'] });
-
-            coordinatorInput.addEventListener('change', () => {
-                setTimeout(checkCoordinator, 200);
-            });
-
-            // Check the initial value in case Coordinator was already pre-set
-            setTimeout(checkCoordinator, 200);
-        });
-    }
-
-    function setupSupervisorMonitor() {
-        waitForDropdownsReady(document, () => {
-            const supervisorDropdown = findParticipantDropdownByLabel(document, 'Supervisor');
-            if (!supervisorDropdown) return;
-
-            const supervisorInput = supervisorDropdown.querySelector('input.rcbInput');
-            const supervisorHiddenField = supervisorDropdown.querySelector('input[type="hidden"][name*="_ClientState"]');
-            if (!supervisorInput || !supervisorHiddenField) return;
-
-            function checkSupervisor() {
-                if (Date.now() < overrideBusyUntil) return;
-                try {
-                    const cs = JSON.parse(supervisorHiddenField.value);
-                    const est = getComboValue(document, 'Estimator') || '';
-                    const triggered = cs && cs.value && getSupervisorTriggeredCoordinator(cs.value, est);
-                    if (triggered) {
-                        console.log('Supervisor', cs.value, 'triggered coordinator override for', triggered);
-                        applyCoordinatorOverride(triggered);
-                    }
-                } catch (e) {}
-            }
-
-            const observer = new MutationObserver(mutations => {
-                mutations.forEach(m => {
-                    if (m.type === 'attributes' && m.attributeName === 'value') {
-                        setTimeout(checkSupervisor, 200);
-                    }
-                });
-            });
-            observer.observe(supervisorHiddenField, { attributes: true, attributeFilter: ['value'] });
-
-            supervisorInput.addEventListener('change', () => {
-                setTimeout(checkSupervisor, 200);
-            });
-        });
-    }
-
-    function setExternalParticipantDefaults() {
-        Object.keys(defaultExternalParticipants).forEach(elementId => {
-            const element = document.getElementById(elementId);
-            if (!element) return;
-            const dropdown = element.closest('.RadComboBox');
-            if (!dropdown) return;
-            const setting = defaultExternalParticipants[elementId];
-            setDropdownValue(dropdown, setting.value, setting.text);
-        });
-    }
-
-    function setupUserChangeTracking() {
-        const participantDropdowns = document.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox input.rcbInput');
-        participantDropdowns.forEach(input => {
-            const dropdown = input.closest('.RadComboBox');
-            if (dropdown && isCompensationPlanDropdown(dropdown)) return;
-            input.addEventListener('change', e => {
-                userModifiedFields.add(e.target.id || e.target.name);
-            });
-            const arrow = input.closest('.RadComboBox').querySelector('.rcbArrowCell a');
-            if (arrow) {
-                arrow.addEventListener('click', () => {
-                    setTimeout(() => userModifiedFields.add(input.id || input.name), 500);
-                });
-            }
-        });
-    }
-
-    function applyOfficeConfig(officeName) {
-        const config = officeConfigs[officeName];
-        if (!config) return;
-
-        waitForDropdownsReady(document, () => {
-            const participantDropdowns = document.querySelectorAll('div[id*="EstimatorComboBox"].RadComboBox');
-            participantDropdowns.forEach(dropdown => {
-                if (isCompensationPlanDropdown(dropdown)) return;
-                const label = getParticipantLabel(dropdown);
-                if (!label || ['Estimator', 'Supervisor', 'Coordinator'].includes(label)) return;
-                if (!config[label]) return;
-
-                if (label === 'Marketing') {
-                    const cur = getCurrentDropdownValue(dropdown);
-                    if (cur && cur.value && cur.value !== '' && cur.value !== '3347' && cur.text !== 'Select') return;
-                }
-                const s = config[label];
-                setDropdownValue(dropdown, s.value, s.text, true);
-            });
-            setTimeout(() => setExternalParticipantDefaults(), 200);
-        });
-    }
-
-    function setupOfficeMonitor() {
-        const officeDropdown = document.querySelector('#ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBoxOffice_Input');
-        const officeHiddenField = document.querySelector('#ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBoxOffice_ClientState');
-        if (!officeDropdown || !officeHiddenField) return;
-
-        const observer = new MutationObserver(() => {
-            const newOffice = officeDropdown.value;
-            if (newOffice && officeConfigs[newOffice]) setTimeout(() => applyOfficeConfig(newOffice), 300);
-        });
-        observer.observe(officeDropdown, { attributes: true, attributeFilter: ['value'] });
-        observer.observe(officeHiddenField, { attributes: true, attributeFilter: ['value'] });
-
-        officeDropdown.addEventListener('change', () => {
-            const officeName = officeDropdown.value;
-            if (officeName && officeConfigs[officeName]) setTimeout(() => applyOfficeConfig(officeName), 300);
-        });
-    }
-
-    function isCreateJobPage() {
-        return window.location.pathname.includes('CreateJob.aspx');
-    }
-
-    // ==================== INIT ====================
-
-    function initialize() {
-        console.log('SERVPRO Auto-Fill v10.27 initialized');
-
-        startJobPageModalWatcher();
-
-        if (isCreateJobPage()) {
-            setupOfficeMonitor();
-            setTimeout(() => setupUserChangeTracking(), 1000);
-            setTimeout(() => setupEstimatorMonitor(), 1500);
-            setTimeout(() => setupCoordinatorMonitor(), 1500);
-            setTimeout(() => setupSupervisorMonitor(), 1500);
-            setTimeout(() => setExternalParticipantDefaults(), 800);
-
-            const currentOffice = document.querySelector('#ctl00_ContentPlaceHolder1_JobParentInformation_GenaralInfo_comboBoxOffice_Input');
-            if (currentOffice && currentOffice.value && officeConfigs[currentOffice.value]) {
-                setTimeout(() => applyOfficeConfig(currentOffice.value), 1200);
-            } else {
-                setTimeout(() => applyOfficeConfig('SERVPRO of Chesterfield'), 1200);
-            }
+    async function list(target) {
+        const dd = target === 'Office'
+            ? document.querySelector(OFFICE_FIELD_SELECTOR)
+            : findParticipantDropdownByLabel(document, target);
+        if (!dd) { console.warn('[Autofill] No dropdown found for', target); return; }
+        const combo = window.$find && window.$find(dd.id);
+        if (!combo) { console.warn('[Autofill] Telerik $find unavailable for', dd.id); return; }
+        combo.requestItems('', false);
+        let last = -1;
+        for (let i = 0; i < 20; i++) {              // wait up to ~6s for the list to stop growing
+            await new Promise(r => setTimeout(r, 300));
+            const n = combo.get_items().get_count();
+            if (n > 0 && n === last) break;
+            last = n;
         }
+        const items = [];
+        for (let i = 0; i < combo.get_items().get_count(); i++) {
+            const it = combo.get_items().getItem(i);
+            items.push({ value: it.get_value(), text: it.get_text() });
+        }
+        console.table(items);
+
+        const known = {
+            Estimator:   Object.keys(estimatorDatabase),
+            Coordinator: Object.values(estimatorDatabase).map(e => e.jfc && e.jfc.value)
+                            .concat(Object.keys(coordinatorOverrideDatabase), Object.keys(jfcToMitJfcTl)),
+            Supervisor:  Object.values(estimatorDatabase).map(e => e.supervisor && e.supervisor.value),
+        }[target];
+        if (known) {
+            const have = new Set(items.map(i => String(i.value)));
+            const missing = Array.from(new Set(known.filter(Boolean))).filter(v => !have.has(String(v)));
+            console.log(missing.length
+                ? `[Autofill] ${target} IDs in the script but NOT in the loaded list (list may be truncated):`
+                : `[Autofill] All ${target} IDs in the script were found in the loaded list.`, missing);
+        }
+        return items;
+    }
+
+    window.ServproAutofill = { version: VERSION, dump, list };
+
+    // ---------- INIT ----------
+    function initialize() {
+        console.log(`SERVPRO Auto-Fill v${VERSION} initialized`);
+        if (isJobPage()) startWatcher('modal');
+        if (isCreatePage()) startWatcher('page');
     }
 
     if (document.readyState === 'loading') {
@@ -938,5 +828,4 @@
     } else {
         initialize();
     }
-
 })();
