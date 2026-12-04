@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SERVPRO Office Auto-Fill
 // @namespace    http://tampermonkey.net/
-// @version      11.0
+// @version      11.01
 // @description  Auto-fill internal participant dropdowns (Dash Create Claim page + Job edit modal) based on Office, Estimator, Coordinator and Supervisor
 // @author       Samuel Browning (with fixes)
 // @match        https://servpro.ngsapps.net/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.0';
+    const VERSION = '11.01';
 
     /* =====================================================================
      * SECTION 1 — SETTINGS  (page detection, office field, toggles)
@@ -305,14 +305,14 @@
     // Key = the control's id SUFFIX (the part after "ExternalParticipants_"). The long
     // ctl00_ContentPlaceHolder1_... prefix is matched automatically.
     // Only fills boxes that are still empty.
-    const defaultExternalParticipants = {
+    //const defaultExternalParticipants = {
         //'SystemCompanyParticipantCombobox_2':     { value: '2169730', text: 'Not Applicable' },
         //'SystemIndividualParticipantCombobox_4':  { value: '8189271', text: 'Applicable, Not' },
-        'SystemCompanyParticipantCombobox_5':     { value: '685334',  text: 'Not Applicable' },
-        'SystemIndividualParticipantCombobox_9':  { value: '8303624', text: 'Applicable, Not' },
-        'SystemCompanyParticipantCombobox_24':    { value: '997313',  text: 'not applicable' },
-        'SystemIndividualParticipantCombobox_33': { value: '3450405', text: 'Applicable, Not' },
-    };
+        //'SystemCompanyParticipantCombobox_5':     { value: '685334',  text: 'Not Applicable' },
+      //  'SystemIndividualParticipantCombobox_9':  { value: '8303624', text: 'Applicable, Not' },
+      //  'SystemCompanyParticipantCombobox_24':    { value: '997313',  text: 'not applicable' },
+     //   'SystemIndividualParticipantCombobox_33': { value: '3450405', text: 'Applicable, Not' },
+   // };
 
     /* =====================================================================
      * SECTION 3 — ENGINE  (no need to edit below this line)
