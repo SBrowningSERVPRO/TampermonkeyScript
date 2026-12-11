@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SERVPRO Office Auto-Fill
 // @namespace    http://tampermonkey.net/
-// @version      11.02
+// @version      11.03
 // @description  Auto-fill internal participant dropdowns (Dash Create Claim page + Job edit modal) based on Office, Estimator, Coordinator and Supervisor
 // @author       Samuel Browning (with fixes)
 // @match        https://servpro.ngsapps.net/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.01';
+    const VERSION = '11.03';
 
     /* =====================================================================
      * SECTION 1 — SETTINGS  (page detection, office field, toggles)
@@ -76,12 +76,12 @@
         '192734': { value: '216571', text: 'Fisher, Ebony' },     // Carden, Valerie
         '214744': { value: '216571', text: 'Fisher, Ebony' },     // Winfree, Tyonna
         '211953': { value: '216571', text: 'Fisher, Ebony' },     // Harrell, Madelyn
-        '193188': { value: '216571', text: 'Fisher, Ebony' },     // Ange, Diane
-        '7406':   { value: '216571', text: 'Fisher, Ebony' },     // Stroud, Kathryn
-        '77219':  { value: '216571', text: 'Fisher, Ebony' },     // Hubbell, Stacey
+        '193188': { value: '220045', text: 'Moore, Joey' },     // Ange, Diane
+        '7406':   { value: '220045', text: 'Moore, Joey' },     // Stroud, Kathryn
+        '77219':  { value: '220045', text: 'Moore, Joey' },     // Hubbell, Stacey
         '172368': { value: '216571', text: 'Fisher, Ebony' },
         '218021': { value: '216571', text: 'Fisher, Ebony' },
-        '217289': { value: '216571', text: 'Fisher, Ebony' },     // Weaver, Haley
+        '217289': { value: '220045', text: 'Moore, Joey' },     // Weaver, Haley
 
         '6794':   { value: '66515', text: 'Burgess, Cristine' },  // Parker, Sarah
         '191444': { value: '66515', text: 'Burgess, Cristine' },  // Echeverria, Cristal
