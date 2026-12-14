@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SERVPRO Office Auto-Fill
 // @namespace    http://tampermonkey.net/
-// @version      11.03
+// @version      11.04
 // @description  Auto-fill internal participant dropdowns (Dash Create Claim page + Job edit modal) based on Office, Estimator, Coordinator and Supervisor
 // @author       Samuel Browning (with fixes)
 // @match        https://servpro.ngsapps.net/*
@@ -14,11 +14,11 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.03';
+    const VERSION = '11.04';
 
     /* =====================================================================
-     * SECTION 1 — SETTINGS  (page detection, office field, toggles)
-     * ===================================================================== */
+- SECTION 1 — SETTINGS  (page detection, office field, toggles)
+- ===================================================================== */
 
     const SETTINGS = {
         // Office defaults applied on page load when the Office dropdown is still blank.
@@ -54,9 +54,9 @@
     };
 
     /* =====================================================================
-     * SECTION 2 — STAFF ASSIGNMENTS  (this is the part you edit)
-     * Dropdown entries are always { value: '<employee id>', text: '<Last, First>' }.
-     * ===================================================================== */
+- SECTION 2 — STAFF ASSIGNMENTS  (this is the part you edit)
+- Dropdown entries are always { value: '<employee id>', text: '<Last, First>' }.
+- ===================================================================== */
 
     // ---------- Shared constants ----------
     const NOT_APPLICABLE = { value: '3347',  text: 'Not, Applicable' };
@@ -91,6 +91,8 @@
         '173730': { value: '66515', text: 'Burgess, Cristine' },  // Moore, Tracy
         '177870': { value: '66515', text: 'Burgess, Cristine' },  // Riaz, Saud
         '168201': { value: '66515', text: 'Burgess, Cristine' },
+        '219295': { value: '66515', text: 'Burgess, Cristine' },  // Browning, Jack
+        '220528': { value: '66515', text: 'Burgess, Cristine' },  // Turcotte, April
     };
 
     // ---------- Coordinator overrides ----------
@@ -141,13 +143,13 @@
         '2071':   { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '154121', text: 'Luce, Ashlee' }, office: 'SERVPRO of Chesterfield' },        // Crenshaw, Justin
         '80083':  { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '154121', text: 'Luce, Ashlee' }, office: 'SERVPRO of Chesterfield' },        // McClellan, Hampton
         '11138':  { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '191444', text: 'Echeverria, Cristal' }, office: 'SERVPRO of Chesterfield' }, // Slaasted, Evan
-        '2058':   { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '205791', text: 'Greene, Dawn' }, office: 'SERVPRO of Chesterfield' },        // Ballas, Justin
+        '2058':   { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '220528', text: 'Turcotte, April' }, office: 'SERVPRO of Chesterfield' },     // Ballas, Justin
         '28458':  { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '205791', text: 'Greene, Dawn' }, office: 'SERVPRO of Chesterfield' },        // Snyder, Matthew
         '80068':  { supervisor: { value: '21779', text: 'Team, One' }, jfc: { value: '178596', text: 'Hanchey, Katelyn' }, office: 'SERVPRO of Chesterfield' },    // Bahen, Nathan
 
         // Team Three (Matthew Harding)
         '24446':  { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '178596', text: 'Hanchey, Katelyn' }, office: 'SERVPRO of Chesterfield' },  // Fuentes-Bonilla, Nancy
-        '20779':  { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '192734', text: 'Carden, Valerie' }, office: 'SERVPRO of Chesterfield' },   // Fleming, Chris
+        '20779':  { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '178596', text: 'Hanchey, Katelyn' }, office: 'SERVPRO of Chesterfield' },  // Fleming, Chris
         '115061': { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '6794', text: 'Parker, Sarah' }, office: 'SERVPRO of Chesterfield' },       // Padilla, Paola
         '115064': { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '211953', text: 'Harrell, Madelyn' }, office: 'SERVPRO of Chesterfield' },  // Leon Carrasco, Andres
         '145240': { supervisor: { value: '21781', text: 'Team, Three' }, jfc: { value: '211953', text: 'Harrell, Madelyn' }, office: 'SERVPRO of Chesterfield' },  // Abdullah, Ghazi
@@ -155,7 +157,7 @@
         // Contents
         '195592': { supervisor: { value: '192286', text: 'Team, Contents - Chesterfield' }, jfc: { value: '211651', text: 'Browning, Samuel' }, office: 'SERVPRO of Chesterfield' }, // Romano, John
         '17879':  { supervisor: { value: '192286', text: 'Team, Contents - Chesterfield' }, jfc: { value: '211651', text: 'Browning, Samuel' }, office: 'SERVPRO of Chesterfield' }, // Genest, Brian
-        '24448':  { supervisor: { value: '192286', text: 'Team, Contents - Chesterfield' }, jfc: { value: '211651', text: 'Browning, Samuel' }, office: 'SERVPRO of Chesterfield' }, // Genest, Brian
+        '24448':  { supervisor: { value: '192286', text: 'Team, Contents - Chesterfield' }, jfc: { value: '211651', text: 'Browning, Samuel' }, office: 'SERVPRO of Chesterfield' }, // Howell, Laura
 
         // Direct Sales
         '2099':   { supervisor: { value: '10803', text: 'Direct, Sales' }, jfc: { value: '6794', text: 'Parker, Sarah' }, office: 'SERVPRO of Chesterfield' },     // Morgan, Robert (Bobby)
@@ -187,15 +189,16 @@
         // Team One (Demetrius Perry)
         '146894': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },     // Clapp, Steven
         '101500': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '143694', text: 'Mason, Monica' }, office: 'SERVPRO of Chesapeake' },    // Williams, Dequan
-        '211271': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },     // Meehan, Charles
+        '211271': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '205791', text: 'Greene, Dawn' }, office: 'SERVPRO of Chesapeake' },     // Meehan, Charles
         '214356': { supervisor: { value: '151611', text: 'Chesapeake, Team One' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Lopez, Christopher
 
         // Team Two (Kevin Bernard)
         '2061':   { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173722', text: 'Jackson, Courtney' }, office: 'SERVPRO of Chesapeake' }, // Bernard, Kevin
         '3762':   { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '192734', text: 'Carden, Valerie' }, office: 'SERVPRO of Chesapeake' },   // Proffitt, Matthew
-        '173718': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },      // Luther, Susanne
+        '173718': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '192734', text: 'Carden, Valerie' }, office: 'SERVPRO of Chesapeake' },   // Luther, Susanne
         '211361': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '143694', text: 'Mason, Monica' }, office: 'SERVPRO of Chesapeake' },     // Price, Brittany
         '173740': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '219295', text: 'Browning, Jack' }, office: 'SERVPRO of Chesapeake' },   // Davis, Sean (team TBD per list)
+        '220503': { supervisor: { value: '173947', text: 'Chesapeake, Team Two' }, jfc: { value: '173730', text: 'Moore, Tracy' }, office: 'SERVPRO of Chesapeake' },     // Mullen, Craig
 
         // Contents
         '161878': { supervisor: { value: '86750', text: 'Team, Chesapeake - Contents' }, jfc: { value: '191444', text: 'Echeverria, Cristal' }, office: 'SERVPRO of Chesapeake' }, // Kimbrough, Brandi
@@ -223,9 +226,9 @@
         '177893': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Fernandez, Alexis
         '177894': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Khalaf, Qusay
         '193238': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '192726', text: 'Oden-McIntyre, Lolita' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },          // Lucas, Teddy
-        '217215': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '214744', text: 'Winfree, Tyonna' }, office: 'SERVPRO of Arlington', backOffice: { value: '179363', text: 'Team, Water' } },                       // Rodriguez, Carlos
         // Team Contents
         '214587': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '177870', text: 'Riaz, Saud' }, office: 'SERVPRO of Arlington', backOffice: { value: '179362', text: 'Team, Contents - Arlington' } },        // Hill, Anizja
+        '219294': { supervisor: { value: '177988', text: 'Arlington, Team' }, jfc: { value: '177870', text: 'Riaz, Saud' }, office: 'SERVPRO of Arlington', backOffice: { value: '179362', text: 'Team, Contents - Arlington' } },        // Rivera, Edwin
 
         // Team Rec Arlington (Jeremy McCallister)
         '190914': { supervisor: { value: '218606', text: 'Team, Rec Arlington' }, jfc: { value: '193188', text: 'Ange, Diane' }, office: 'SERVPRO of Arlington', backOffice: BO_RECON_ARL },     // Albrich, Al
@@ -316,8 +319,8 @@
    // };
 
     /* =====================================================================
-     * SECTION 3 — ENGINE  (no need to edit below this line)
-     * ===================================================================== */
+- SECTION 3 — ENGINE  (no need to edit below this line)
+- ===================================================================== */
 
     const PARTICIPANT_SELECTOR = 'div[id*="EstimatorComboBox"].RadComboBox, div[id*="Estimator"].RadComboBox';
     const SKIP_IN_OFFICE_PASS = ['Estimator', 'Supervisor', 'Coordinator'];
